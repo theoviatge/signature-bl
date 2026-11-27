@@ -73,12 +73,67 @@
         logger: m => { if (onProgress && m.status === "recognizing text") onProgress(m.progress); },
       });
     }
+    await ocrWorker.setParameters({ tessedit_pageseg_mode: "6" });
     const { data } = await ocrWorker.recognize(canvas);
-    return data.text || "";
+    const texte = data.text || "";
+    // Modèle « SCEA du Lacas » : le client est dans le cadre en haut à droite, on le relit à part.
+    let cadreClient = "";
+    if (/Livraison\s*N/i.test(texte)) {
+      const W = canvas.width, H = canvas.height;
+      try { cadreClient = (await ocrWorker.recognize(canvas, { rectangle: { left: Math.round(W * 0.40), top: Math.round(H * 0.165), width: Math.round(W * 0.58), height: Math.round(H * 0.17) } })).data.text || ""; } catch (_) {}
+    }
+    return { texte, cadreClient };
+  }
+  const nombreFr = s => String(s).replace(/\s/g, "");
+  // BL de la SCEA du Lacas (Livraison N° … du …, tableau Article / Libellé / N° Lot / Quantité / Unité / Nombre)
+  function lireLacas(texte, cadre) {
+    const t = texte.replace(/(\d)\s(\d\/)/g, "$1$2").replace(/(\/\d)\s(\d)/g, "$1$2");
+    const m = t.match(/Livraison\s*N\S*\s*(\d{6,})\s*du\s*(\d{1,2})\/(\d{1,2})\/(\d{2,4})/i);
+    if (!m) return null;
+    const out = { client: "", numeroBL: m[1], dateBL: pad2(m[2]) + "/" + pad2(m[3]) + "/" + (m[4].length === 2 ? "20" + m[4] : m[4]), adresse: "", articles: "", codeClient: "", totalTTC: "" };
+    let lc = String(cadre || "").split(/\r?\n/).map(l => l.replace(/\s+/g, " ").trim())
+      .filter(l => l && (l.match(/[A-Za-zÀ-ÿ]/g) || []).length >= 4 && (l.match(/[A-Za-zÀ-ÿ]/g) || []).length / l.replace(/\s/g, "").length > 0.5)
+      .filter(l => /[A-Za-zÀ-ÿ]{3,}/.test(l) && !/^(n[°o]|siret|tva|t[ée]l|fax)/i.test(l));
+    if (!lc.length) {
+      // Photo prise de travers : le client est entre la ligne « Téléphone / Fax » et « Livraison N° »
+      const L = t.split(/\r?\n/).map(l => l.trim()), i0 = L.findIndex(l => /fax|t[ée]l[ée]phone/i.test(l)), i1 = L.findIndex(l => /Livraison\s*N/i.test(l));
+      if (i0 >= 0 && i1 > i0) L.slice(i0 + 1, i1).filter(l => /[A-ZÀ-Ÿ]{3,}/.test(l) && !/^(n[°o]|siret|tva)/i.test(l)).forEach(l => lc.push(l));
+    }
+    if (lc.length) {
+      out.client = lc[0];
+      const adr = [];
+      for (const l of lc.slice(1, 5)) { if (/^page\s*n/i.test(l)) break; adr.push(l); if (/\b\d{5}\b/.test(l)) break; }
+      if (!adr.some(l => /\b\d{5}\b/.test(l))) {
+        const cp = t.split(/\r?\n/).map(l => l.trim()).find(l => /^\d{5}\s+[A-ZÀ-Ÿ][A-ZÀ-Ÿ' -]+\S?$/.test(l) && !/^81310\b/.test(l));
+        if (cp) adr.push(cp.replace(/[^A-ZÀ-Ÿ0-9' -]+$/, ""));
+      }
+      out.adresse = adr.join(", ");
+    }
+    const cc = t.match(/Code\s*client[\s_:.|]*([A-Z0-9]{3,})/); if (cc) out.codeClient = cc[1];
+    const tt = t.match(/Total\s*T\.?\s*T\.?\s*C\.?\s*([\d ]+,\d{2})/i); if (tt) out.totalTTC = nombreFr(tt[1]) + " €";
+    const lignes = t.split(/\r?\n/);
+    const arts = [];
+    let dernier = -1;
+    for (let i = 0; i < lignes.length; i++) {
+      const l = lignes[i].trim();
+      const a = l.match(/^\W*([A-Z][A-Z0-9]{3,})\s*[|\]\[!l]?\s*(.+?)\s+[|\[]?(\d{1,5})\s+(?:(\d+[,.]\d+)\s+)?(UN|KG|L|PC|PCE|LT)\b\s+(\d+)[,.]\d+/);
+      if (a) {
+        const lib = a[2].replace(/[|\]\[]/g, "").trim(), nb = String(Number(a[6]));
+        arts.push(a[5] === "KG" && a[4] ? `${lib} : ${a[4]} kg (${nb} pièce${nb > 1 ? "s" : ""}) · lot ${a[3]}` : `${lib} : ${nb} ${a[5] === "UN" ? "u" : a[5].toLowerCase()} · lot ${a[3]}`);
+        dernier = i; continue;
+      }
+      if (dernier === i - 1 && arts.length && /^[A-Za-zÀ-ÿ0-9 ]{2,20}$/.test(l) && !/libell|total|tva/i.test(l)) {
+        const k = arts.length - 1; arts[k] = arts[k].replace(" :", " " + l + " :");
+      }
+    }
+    out.articles = arts.join("\n");
+    return out;
   }
 
   // Repère le client, le n° de BL, la date et l'adresse dans le texte d'un BL.
-  function lireBL(texte) {
+  function lireBL(texte, cadre) {
+    const lacas = lireLacas(texte, cadre);
+    if (lacas && (lacas.client || lacas.articles)) return lacas;
     const lignes = texte.split(/\r?\n/).map(l => l.replace(/\s+/g, " ").trim()).filter(Boolean);
     const out = { client: "", numeroBL: "", dateBL: "", adresse: "", articles: "" };
     const num = texte.match(/(?:bon\s+de\s+livraison|\bB\.?L\.?)\s*(?:n[°o º]?\s*\.?|num[ée]ro)?\s*[:#]?\s*([A-Z]{0,4}[-\s]?\d[\w\-\/]{1,20})/i)
@@ -163,9 +218,9 @@
   }
 
   async function creerBL(canvas, texteDeja, source, etape) {
-    let texte = texteDeja && texteDeja.length > 40 ? texteDeja : "";
-    if (!texte) { try { texte = await ocr(canvas, p => etape(Math.round(p * 100))); } catch (e) { console.warn("Lecture", e); } }
-    const infos = lireBL(texte);
+    let texte = texteDeja && texteDeja.length > 40 ? texteDeja : "", cadre = "";
+    if (!texte) { try { const r = await ocr(canvas, p => etape(Math.round(p * 100))); texte = r.texte; cadre = r.cadreClient; } catch (e) { console.warn("Lecture", e); } }
+    const infos = lireBL(texte, cadre);
     const id = newId();
     const scanKey = "scan-" + id;
     const blob = await toBlob(canvasFrom(canvas, 1800), "image/jpeg", 0.78);
@@ -224,7 +279,7 @@
       const img = await loadImage(u);
       const c = canvasFrom(img, 2400);
       cur = { id: null, nouveau: true, canvas: c };
-      remplirVerif({ client: "", numeroBL: "", dateBL: "", adresse: "", articles: "", notes: "" }, c.toDataURL("image/jpeg", 0.7));
+      remplirVerif({ client: "", numeroBL: "", dateBL: "", adresse: "", articles: "", notes: "", codeClient: "", totalTTC: "" }, c.toDataURL("image/jpeg", 0.7));
       go("verifier");
       setStatus($("ver-status"), "", "Lecture du BL…", true);
       const d = await creerBL(c, "", "photo", p => setStatus($("ver-status"), "", `Lecture du BL : ${p} %`, true));
@@ -239,6 +294,7 @@
   let cur = null;   // { id }
   function remplirVerif(d, imgSrc, garderChamps) {
     const set = (id, v) => { if (!garderChamps || !$(id).value) $(id).value = v || ""; };
+    set("f-code", d.codeClient); set("f-ttc", d.totalTTC);
     set("f-client", d.client); set("f-num", d.numeroBL); set("f-date", d.dateBL); set("f-adresse", d.adresse); set("f-articles", d.articles); set("f-notes", d.notes);
     $("ver-texte").textContent = d.texteBL || ""; $("ver-texte-box").hidden = !d.texteBL;
     if (imgSrc) { $("ver-scan").src = imgSrc; $("ver-scan").hidden = false; }
@@ -257,7 +313,8 @@
   }
   function champs() {
     return { client: $("f-client").value.trim(), numeroBL: $("f-num").value.trim(), dateBL: $("f-date").value.trim(),
-      adresse: $("f-adresse").value.trim(), articles: $("f-articles").value.trim(), notes: $("f-notes").value.trim() };
+      adresse: $("f-adresse").value.trim(), articles: $("f-articles").value.trim(), notes: $("f-notes").value.trim(),
+      codeClient: $("f-code").value.trim(), totalTTC: $("f-ttc").value.trim() };
   }
   async function enregistrerVerif() {
     if (!cur || !cur.id) return null;
@@ -349,7 +406,7 @@
     doc.setFontSize(20); doc.setTextColor(...fg);
     doc.splitTextToSize(pdfText(d.client || "Client non renseigné"), CW).forEach(l => { doc.text(l, M, y); y += 8; });
     y += 2; doc.setDrawColor(213, 219, 227); doc.line(M, y, W - M, y); y += 7;
-    const rows = [["Signé le", fmtDate(d.signeLe)], ["Signataire", d.signataire || "Non indiqué"], ["N° de BL", d.numeroBL], ["Date du BL", d.dateBL], ["Adresse", d.adresse], ["Remarques", d.notes]].filter(x => x[1]);
+    const rows = [["Signé le", fmtDate(d.signeLe)], ["Signataire", d.signataire || "Non indiqué"], ["N° de BL", d.numeroBL], ["Date du BL", d.dateBL], ["Code client", d.codeClient], ["Adresse", d.adresse], ["Total TTC", d.totalTTC], ["Remarques", d.notes]].filter(x => x[1]);
     doc.setFontSize(10.5);
     for (const [k, v] of rows) {
       const ls = doc.splitTextToSize(pdfText(v), CW - 38); ensure(ls.length * 5 + 2);
@@ -434,7 +491,7 @@
 
   // ---------- listes ----------
   $("q1").oninput = render; $("q2").oninput = render;
-  const cherche = (d, q) => !q || [d.client, d.numeroBL, d.signataire, d.adresse, d.notes, d.dateBL].join(" ").toLowerCase().includes(q);
+  const cherche = (d, q) => !q || [d.client, d.codeClient, d.numeroBL, d.signataire, d.adresse, d.notes, d.dateBL].join(" ").toLowerCase().includes(q);
   function vide(titre, texte) {
     const e = el("div", { class: "empty" });
     e.innerHTML = '<svg viewBox="0 0 48 48" fill="none" aria-hidden="true"><rect x="10" y="6" width="28" height="36" rx="4" stroke="currentColor" stroke-width="3"/><path d="M16 16h16M16 23h10" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>';
@@ -492,7 +549,7 @@
     wrap.append(el("div", {}, [el("span", { class: "label", text: "Preuve de livraison" }), el("h1", { text: d.client || "Client non renseigné" })]));
     const dl = el("dl");
     const add = (k, v) => { if (v) dl.append(el("dt", { text: k }), el("dd", { text: v })); };
-    add("Signé le", fmtDate(d.signeLe)); add("Signataire", d.signataire || "Non indiqué"); add("N° de BL", d.numeroBL); add("Date du BL", d.dateBL); add("Adresse", d.adresse); add("Remarques", d.notes);
+    add("Signé le", fmtDate(d.signeLe)); add("Signataire", d.signataire || "Non indiqué"); add("N° de BL", d.numeroBL); add("Date du BL", d.dateBL); add("Code client", d.codeClient); add("Adresse", d.adresse); add("Total TTC", d.totalTTC); add("Remarques", d.notes);
     wrap.append(dl);
     if (d.articles) { const ul = el("ul", { class: "articles" }); d.articles.split("\n").filter(Boolean).forEach(l => ul.append(el("li", { text: l }))); wrap.append(el("div", { class: "field" }, [el("span", { class: "label", text: "Articles" }), ul])); }
     const sig = d.sigKey ? await Store.getBlob(d.sigKey) : null;

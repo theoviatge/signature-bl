@@ -166,14 +166,14 @@ function lien_(url, texte) { return url ? '=HYPERLINK("' + String(url).replace(/
 function lisible_(rows) {
   const d = docs_(rows);
   const liv = (d.livraisons || []).map(x => x.data).sort((a, b) => (Number(b.signeLeMs || b.importeLeMs) || 0) - (Number(a.signeLeMs || a.importeLeMs) || 0));
-  const entete = ["Statut", "Signé le", "Client", "N° BL", "Date du BL", "Signataire", "Adresse", "Articles", "Remarques", "Preuve PDF", "Scan du BL"];
+  const entete = ["Statut", "Signé le", "Client", "Code client", "N° BL", "Date du BL", "Total TTC", "Signataire", "Adresse", "Articles", "Remarques", "Preuve PDF", "Scan du BL"];
   const sh = feuille_("Livraisons", entete, false);
   sh.clearContents();
   sh.getRange(1, 1, 1, entete.length).setValues([entete]).setFontWeight("bold");
   const lignes = liv.map(l => [
     l.statut === "signe" ? "Signé" : "À signer",
     l.signeLe ? Utilities.formatDate(new Date(l.signeLe), FUSEAU, "dd/MM/yyyy HH:mm") : "",
-    l.client || "", l.numeroBL || "", l.dateBL || "", l.signataire || "", l.adresse || "",
+    l.client || "", l.codeClient || "", l.numeroBL || "", l.dateBL || "", l.totalTTC || "", l.signataire || "", l.adresse || "",
     String(l.articles || "").replace(/\n/g, " · "), l.notes || "",
     lien_(l.pdfUrl, "Ouvrir le PDF"), lien_(l.scanUrl, "Voir le scan")
   ]);

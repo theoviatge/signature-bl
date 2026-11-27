@@ -4,7 +4,7 @@ Faire signer les bons de livraison sur le téléphone, même sans réseau, et ga
 
 Adresse de l'appli : https://theoviatge.github.io/signature-bl/
 
-- **Au bureau (ordinateur)** : onglet **Importer**, choisir les scans des BL (PDF ou photos). L'appli lit le client, le n° de BL, la date, l'adresse et les articles. Un PDF de plusieurs pages = un BL par page (case à décocher si un BL fait plusieurs pages).
+- **Au bureau (ordinateur)** : onglet **Importer**, choisir les scans des BL (PDF ou photos). L'appli lit le client, l'adresse, le n° de livraison, la date, le code client, le total TTC et les articles avec leurs n° de lot (réglé sur les BL de la SCEA du Lacas). Un PDF de plusieurs pages = un BL par page (case à décocher si un BL fait plusieurs pages).
 - **En tournée (téléphone)** : onglet **À signer**, toucher le BL, vérifier, **Faire signer**. Le nom du signataire est facultatif. On peut aussi **photographier un BL sur place**.
 - **Sans réseau** : tout est gardé dans le téléphone (la lecture des BL marche aussi), et part tout seul au retour du réseau.
 - **Dans le Drive**, dossier **Signatures BL** (à côté de la feuille) :
@@ -20,7 +20,7 @@ Le dépôt ne contient **aucune donnée client**, seulement l'appli. Les donnée
 
 ## Relier la feuille Google (une seule fois)
 
-1. Dans le Drive (par exemple dans le dossier SYNCHRONISATION), créer une feuille Google nommée **Signatures BL – synchro**.
+1. Ouvrir la feuille **Signatures BL – synchro** (Drive › SYNCHRONISATION, déjà créée).
 2. Menu **Extensions › Apps Script**. Effacer ce qui est écrit et coller le contenu de [`apps-script/Code.gs`](apps-script/Code.gs). Enregistrer.
 3. En haut, choisir la fonction **installer** et cliquer **Exécuter**. Autoriser l'accès demandé (feuille, Drive, mail). Cela crée le dossier **Signatures BL**, le code d'accès, et programme la sauvegarde du lundi (un premier mail part tout de suite).
 4. **Déployer › Nouveau déploiement**, type **Application Web**, « Exécuter en tant que : **moi** », « Qui a accès : **Tout le monde** ». Copier l'adresse qui finit par `/exec`.
