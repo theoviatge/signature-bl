@@ -15,6 +15,7 @@
  *   Preuves AAAA-MM  : un PDF par livraison signée (infos, signature, BL)
  *   Scans BL         : les scans et photos des BL
  *   Signatures       : les signatures seules (images)
+ *   Clients / <NOM>  : une copie de chaque preuve signée, rangée par client
  */
 const SYNC = "_sync";
 const REGLAGES = "_reglages";
@@ -220,12 +221,58 @@ function sauvegardeHebdo() {
   props.setProperty("dernierMail", String(seq));
 }
 
-/* À lancer une fois depuis l'éditeur : dossier Drive, code d'accès, sauvegarde chaque lundi vers 7 h, et une tout de suite */
+/* ---------- un dossier par client : Signatures BL / Clients / <NOM DU CLIENT> ----------
+   Une copie de chaque preuve signée y est rangée (l'original reste dans « Preuves AAAA-MM »).
+   Les variantes d'un même nom (accents, majuscules, ponctuation) vont dans le même dossier ;
+   quand le BL a un code client, c'est lui qui décide du dossier. Tourne tout seul toutes les 15 minutes. */
+function nomClient_(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase()
+    .replace(/[^A-Z0-9&' -]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+}
+function rangerParClient() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return;
+  try {
+    const props = PropertiesService.getScriptProperties();
+    let faits = {}; try { faits = JSON.parse(props.getProperty("classes") || "{}"); } catch (e) {}
+    let cartes = {}; try { cartes = JSON.parse(props.getProperty("dossiersClients") || "{}"); } catch (e) {}
+    const clients = sousDossier_("Clients");
+    const docs = (docs_(lignes_().rows).livraisons || []).map(x => x.data).filter(l => l.statut === "signe" && l.pdfId && !faits[l.pdfId]);
+    const debut = Date.now();
+    docs.forEach(l => {
+      if (Date.now() - debut > 4 * 60 * 1000) return;            // on reprend au passage suivant
+      const nom = nomClient_(l.client) || "CLIENT NON RENSEIGNE";
+      const cle = l.codeClient ? "code:" + nomClient_(l.codeClient) : "nom:" + nom;
+      let dossier = null;
+      const id = cartes[cle] || cartes["nom:" + nom];
+      if (id) { try { dossier = DriveApp.getFolderById(id); if (dossier.isTrashed()) dossier = null; } catch (e) { dossier = null; } }
+      if (!dossier) {
+        const it = clients.getFoldersByName(nom);
+        dossier = it.hasNext() ? it.next() : clients.createFolder(nom);
+      }
+      cartes[cle] = dossier.getId(); cartes["nom:" + nom] = dossier.getId();
+      try {
+        const f = DriveApp.getFileById(l.pdfId);
+        if (!dossier.getFilesByName(f.getName()).hasNext()) f.makeCopy(f.getName(), dossier);
+        faits[l.pdfId] = 1;
+      } catch (e) { console.warn("Preuve introuvable", l.pdfId, e); }
+    });
+    props.setProperty("classes", JSON.stringify(faits));
+    props.setProperty("dossiersClients", JSON.stringify(cartes));
+  } finally { lock.releaseLock(); }
+}
+
+/* À lancer depuis l'éditeur (une fois, et de nouveau après avoir recollé une nouvelle version du script) :
+   dossier Drive, code d'accès, sauvegarde du lundi vers 7 h, rangement par client toutes les 15 minutes.
+   Le premier lancement envoie tout de suite un mail de sauvegarde ; les suivants non. */
 function installer() {
-  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === "sauvegardeHebdo").forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.getProjectTriggers().filter(t => ["sauvegardeHebdo", "rangerParClient"].indexOf(t.getHandlerFunction()) >= 0).forEach(t => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger("sauvegardeHebdo").timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(7).inTimezone(FUSEAU).create();
+  ScriptApp.newTrigger("rangerParClient").timeBased().everyMinutes(15).create();
   code_();
-  ["Scans BL", "Signatures"].forEach(sousDossier_);
+  ["Scans BL", "Signatures", "Clients"].forEach(sousDossier_);
   lisible_(lignes_().rows);
-  sauvegardeHebdo();
+  rangerParClient();
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty("dernierMail")) sauvegardeHebdo();
 }

@@ -10,7 +10,8 @@ Adresse de l'appli : https://theoviatge.github.io/signature-bl/
 - **Dans le Drive**, dossier **Signatures BL** (à côté de la feuille) :
   - `Preuves AAAA-MM` : un PDF par livraison signée (infos, signature, horodatage, BL remis),
   - `Scans BL` : les scans importés,
-  - `Signatures` : les signatures seules.
+  - `Signatures` : les signatures seules,
+  - `Clients / NOM DU CLIENT` : une copie de chaque preuve signée, rangée par client (mise à jour toutes les 15 minutes ; le code client sert à regrouper les variantes d'un même nom).
 - La feuille **Signatures BL – synchro** a un onglet **Livraisons** avec toutes les livraisons et les liens vers les PDF.
 - **Chaque lundi vers 7 h**, une sauvegarde part par mail : la liste de la semaine, les PDF de la semaine dans un .zip, et le fichier .json complet.
 
@@ -43,3 +44,7 @@ Dans l'appli : **Signés › Réglages et sauvegarde › Importer une sauvegarde
 ## Mettre à jour l'appli
 
 Quand l'appli change sur GitHub, l'appareil prend la nouvelle version à l'ouverture suivante avec du réseau.
+
+## Après une nouvelle version du script
+
+Recoller `apps-script/Code.gs` dans Apps Script, enregistrer, puis lancer de nouveau la fonction **installer** (pas de mail en plus). Ensuite **Déployer › Gérer les déploiements › crayon › Version : Nouvelle version › Déployer** : l'adresse /exec reste la même.
