@@ -54,10 +54,26 @@
   const toBlob = (c, type, q) => new Promise(r => c.toBlob(r, type, q));
   const urls = new Map();
   const blobUrl = (key, blob) => { if (!urls.has(key)) urls.set(key, URL.createObjectURL(blob)); return urls.get(key); };
-  async function scanBlob(d) {
-    if (d.scanKey) { const b = await Store.getBlob(d.scanKey); if (b) return { key: d.scanKey, blob: b }; }
-    if (d.scanId) { const b = await Store.getBlob("drive-" + d.scanId); if (b) return { key: "drive-" + d.scanId, blob: b }; }
+  // Pages d'un BL : chaque page a un identifiant stable (pageOrder) ; « 0 » = la page des anciennes versions (scanKey / scanId).
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  function pagesOf(d) {
+    const one = u => u === "0" ? { u, key: d.scanKey, id: d.scanId, url: d.scanUrl } : { u, key: "scan-" + u, id: d["p_" + u + "Id"], url: d["p_" + u + "Url"] };
+    if (Array.isArray(d.pageOrder) && d.pageOrder.length) return d.pageOrder.map(one);
+    return (d.scanKey || d.scanId) ? [one("0")] : [];
+  }
+  async function pageBlob(p) {
+    if (p.key) { const b = await Store.getBlob(p.key); if (b) return { key: p.key, blob: b }; }
+    if (p.id) { const b = await Store.getBlob("drive-" + p.id); if (b) return { key: "drive-" + p.id, blob: b }; }
     return null;
+  }
+  async function scanBlobs(d) { const out = []; for (const p of pagesOf(d)) { const b = await pageBlob(p); if (b) out.push(b); } return out; }
+  async function scanBlob(d) { const p = pagesOf(d)[0]; return p ? pageBlob(p) : null; }
+  const jour = t => `${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())}`;
+  // Range une page (image) dans l'appareil et la met en file pour le Drive. Renvoie son identifiant.
+  async function rangerPage(docId, canvas, d, n) {
+    const u = uid();
+    await Store.putBlob("scan-" + u, await toBlob(canvasFrom(canvas, 1800), "image/jpeg", 0.78));
+    return { u, envoi: { key: "scan-" + u, docId, champ: "p_" + u, nom: `${jour(new Date())}_${fileSafe(d.client) || "BL"}_${fileSafe(d.numeroBL) || docId}_p${n}.jpg`, dossier: "Scans BL", type: "image/jpeg" } };
   }
 
   // ---------- lecture du texte (sans Claude) ----------
@@ -217,19 +233,35 @@
     return c;
   }
 
-  async function creerBL(canvas, texteDeja, source, etape) {
-    let texte = texteDeja && texteDeja.length > 40 ? texteDeja : "", cadre = "";
-    if (!texte) { try { const r = await ocr(canvas, p => etape(Math.round(p * 100))); texte = r.texte; cadre = r.cadreClient; } catch (e) { console.warn("Lecture", e); } }
-    const infos = lireBL(texte, cadre);
-    const id = newId();
-    const scanKey = "scan-" + id;
-    const blob = await toBlob(canvasFrom(canvas, 1800), "image/jpeg", 0.78);
-    await Store.putBlob(scanKey, blob);
-    const now = new Date();
-    const d = Object.assign(infos, { statut: "a_signer", notes: "", texteBL: texte.slice(0, 4000), scanKey, source,
-      importeLe: now.toISOString(), importeLeMs: now.getTime(), importeSur: Store.device });
+  // Lit une page : texte du PDF s'il existe, sinon lecture de l'image.
+  async function lirePage(canvas, texteDeja, etape) {
+    if (texteDeja && texteDeja.length > 40) return { canvas, texte: texteDeja, cadre: "" };
+    try { const r = await ocr(canvas, p => etape && etape(Math.round(p * 100))); return { canvas, texte: r.texte, cadre: r.cadreClient }; }
+    catch (e) { console.warn("Lecture", e); return { canvas, texte: "", cadre: "" }; }
+  }
+  const numeroDe = texte => { const m = texte.replace(/(\d)\s(\d)/g, "$1$2").match(/Livraison\s*N\S*\s*(\d{6,})/i); return m ? m[1] : (lireBL(texte, "").numeroBL || ""); };
+  const estSuite = texte => { const m = texte.match(/Page\s*N?\S?\s*(\d+)/i); return !!(m && Number(m[1]) > 1); };
+  // Regroupe les pages lues : même n° de livraison, ou page « 2, 3… » sans n°, = même BL.
+  function regrouper(pages, auto) {
+    const groupes = [];
+    for (const p of pages) {
+      const n = numeroDe(p.texte), g = groupes[groupes.length - 1];
+      if (auto && g && ((n && n === g.numero) || (!n && estSuite(p.texte)))) g.pages.push(p);
+      else groupes.push({ numero: n, pages: [p] });
+    }
+    return groupes;
+  }
+  const lireTout = pages => lireBL(pages.map(p => p.texte).join("\n"), (pages.find(p => p.cadre) || {}).cadre || "");
+
+  async function creerBL(pages, source) {
+    const infos = lireTout(pages);
+    const id = newId(), now = new Date();
+    const d = Object.assign(infos, { statut: "a_signer", notes: "", texteBL: pages.map(p => p.texte).join("\n").slice(0, 8000), source,
+      importeLe: now.toISOString(), importeLeMs: now.getTime(), importeSur: Store.device, pageOrder: [] });
+    const envois = [];
+    for (const [i, p] of pages.entries()) { const r = await rangerPage(id, p.canvas, d, i + 1); d.pageOrder.push(r.u); envois.push(r.envoi); }
     await Store.poser(id, d);
-    await Store.envoyerFichier({ key: scanKey, docId: id, champ: "scan", nom: `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}_${fileSafe(infos.client) || "BL"}_${fileSafe(infos.numeroBL) || id}.jpg`, dossier: "Scans BL", type: "image/jpeg" });
+    for (const e of envois) await Store.envoyerFichier(e);
     return Object.assign({ id }, d);
   }
 
@@ -237,37 +269,40 @@
     const files = Array.from(e.target.files || []); e.target.value = "";
     if (!files.length) return;
     const st = $("import-status"), list = $("import-list");
-    const unParPage = $("un-par-page").checked;
-    let total = 0;
+    const auto = $("regrouper").checked;
+    const lues = [];
     for (const [fi, f] of files.entries()) {
       const nomF = files.length > 1 ? ` (${fi + 1}/${files.length})` : "";
       try {
         setStatus(st, "", `Ouverture de ${f.name}${nomF}…`, true);
-        let groupes;
-        if (/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name)) {
-          const pages = await pagesDuPdf(f);
-          groupes = unParPage ? pages.map(p => ({ canvas: p.canvas, texte: p.texte })) : [{ canvas: empiler(pages.map(p => p.canvas)), texte: pages.map(p => p.texte).join("\n") }];
-        } else {
-          const u = URL.createObjectURL(f); const img = await loadImage(u); URL.revokeObjectURL(u);
-          groupes = [{ canvas: canvasFrom(img, 2400), texte: "" }];
-        }
-        for (const [gi, g] of groupes.entries()) {
-          const lab = groupes.length > 1 ? ` · BL ${gi + 1}/${groupes.length}` : "";
+        let brutes;
+        if (/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name)) brutes = await pagesDuPdf(f);
+        else { const u = URL.createObjectURL(f); const img = await loadImage(u); URL.revokeObjectURL(u); brutes = [{ canvas: canvasFrom(img, 2400), texte: "" }]; }
+        for (const [pi, b] of brutes.entries()) {
+          const lab = brutes.length > 1 ? ` · page ${pi + 1}/${brutes.length}` : "";
           setStatus(st, "", `Lecture de ${f.name}${nomF}${lab}…`, true);
-          const d = await creerBL(g.canvas, g.texte, f.name, p => setStatus(st, "", `Lecture de ${f.name}${nomF}${lab} : ${p} %`, true));
-          total++;
-          const it = el("button", { class: "imp-item", type: "button" }, [
-            el("div", {}, [el("div", { class: "t", text: d.client || "Client non trouvé : à compléter" }), el("div", { class: "s", text: [d.numeroBL, d.dateBL, f.name].filter(Boolean).join(" · ") })]),
-            el("span", { class: d.client ? "chip todo" : "chip wait", text: d.client ? "À signer" : "À vérifier" })]);
-          it.onclick = () => ouvrirVerif(d.id);
-          list.prepend(it);
+          const p = await lirePage(b.canvas, b.texte, pc => setStatus(st, "", `Lecture de ${f.name}${nomF}${lab} : ${pc} %`, true));
+          p.source = f.name; lues.push(p);
         }
       } catch (err) {
         console.error(err);
         list.prepend(el("div", { class: "status err", text: `${f.name} : impossible de lire ce fichier.` }));
       }
     }
-    setStatus(st, "ok", `${total} BL importé${total > 1 ? "s" : ""}. Touche un BL pour vérifier ce qui a été lu.`);
+    let total = 0;
+    for (const g of regrouper(lues, auto)) {
+      setStatus(st, "", "Rangement des BL…", true);
+      const d = await creerBL(g.pages, g.pages[0].source);
+      total++;
+      const n = g.pages.length;
+      const it = el("button", { class: "imp-item", type: "button" }, [
+        el("div", {}, [el("div", { class: "t", text: d.client || "Client non trouvé : à compléter" }), el("div", { class: "s", text: [d.numeroBL, d.dateBL, n > 1 ? n + " pages" : "", d.source].filter(Boolean).join(" · ") })]),
+        el("span", { class: d.client ? "chip todo" : "chip wait", text: d.client ? "À signer" : "À vérifier" })]);
+      it.onclick = () => ouvrirVerif(d.id);
+      list.prepend(it);
+    }
+    const nbp = lues.length;
+    setStatus(st, "ok", `${total} BL importé${total > 1 ? "s" : ""} (${nbp} page${nbp > 1 ? "s" : ""}). Touche un BL pour vérifier ce qui a été lu.`);
   };
 
   // ---------- photo sur place ----------
@@ -278,38 +313,110 @@
     try {
       const img = await loadImage(u);
       const c = canvasFrom(img, 2400);
-      cur = { id: null, nouveau: true, canvas: c };
-      remplirVerif({ client: "", numeroBL: "", dateBL: "", adresse: "", articles: "", notes: "", codeClient: "", totalTTC: "" }, c.toDataURL("image/jpeg", 0.7));
+      cur = { id: null };
+      remplirVerif({ client: "", numeroBL: "", dateBL: "", adresse: "", articles: "", notes: "", codeClient: "", totalTTC: "" });
+      $("ver-pages").replaceChildren(el("img", { class: "photo-preview", src: c.toDataURL("image/jpeg", 0.7), alt: "Photo du BL" }));
       go("verifier");
       setStatus($("ver-status"), "", "Lecture du BL…", true);
-      const d = await creerBL(c, "", "photo", p => setStatus($("ver-status"), "", `Lecture du BL : ${p} %`, true));
+      const p = await lirePage(c, "", pc => setStatus($("ver-status"), "", `Lecture du BL : ${pc} %`, true));
+      const d = await creerBL([p], "photo");
       cur = { id: d.id };
-      remplirVerif(d, null, true);
-      setStatus($("ver-status"), d.client ? "ok" : "", d.client ? "BL lu. Vérifie les infos ci-dessous." : "Je n'ai pas trouvé le nom du client. Ajoute-le à la main.");
+      remplirVerif(d, true);
+      await afficherPages();
+      setStatus($("ver-status"), d.client ? "ok" : "", (d.client ? "BL lu. Vérifie les infos ci-dessous." : "Je n'ai pas trouvé le nom du client. Ajoute-le à la main.") + " Si le bon a plusieurs pages, ajoute les autres avec « Ajouter une page ».");
     } catch (err) { console.error(err); toast("Impossible d'ouvrir cette photo."); }
     finally { URL.revokeObjectURL(u); }
   };
 
+  // ---------- pages d'un BL : ajouter, déplacer, retirer ----------
+  async function afficherPages() {
+    const box = $("ver-pages"); box.replaceChildren();
+    const d = cur && cur.id && Store.get(cur.id); if (!d) return;
+    const pages = pagesOf(d), n = pages.length;
+    $("ver-nbpages").textContent = n > 1 ? `${n} pages` : n === 1 ? "1 page" : "Aucune page";
+    let manque = false;
+    for (const [i, p] of pages.entries()) {
+      const b = await pageBlob(p);
+      if (!b) manque = true;
+      const fig = el("div", { class: "page" });
+      fig.append(b ? el("img", { class: "photo-preview", src: blobUrl(b.key, b.blob), alt: `Page ${i + 1} du BL` }) : el("div", { class: "page-vide", text: "Page pas encore sur cet appareil" }));
+      const bar = el("div", { class: "page-bar" }, [el("span", { class: "label", text: `Page ${i + 1} / ${n}` })]);
+      const haut = el("button", { class: "btn mini", type: "button", "aria-label": `Monter la page ${i + 1}`, text: "↑" }); haut.disabled = i === 0;
+      const bas = el("button", { class: "btn mini", type: "button", "aria-label": `Descendre la page ${i + 1}`, text: "↓" }); bas.disabled = i === n - 1;
+      const ret = el("button", { class: "btn mini danger", type: "button", text: "Retirer" }); ret.disabled = n <= 1;
+      haut.onclick = () => bougerPage(i, -1); bas.onclick = () => bougerPage(i, 1);
+      ret.onclick = () => { if (ret.dataset.ok) retirerPage(i); else { ret.dataset.ok = "1"; ret.textContent = "Confirmer le retrait"; } };
+      bar.append(haut, bas, ret); fig.append(bar); box.append(fig);
+    }
+    return manque;
+  }
+  async function ordre(fn) {
+    const d = Store.get(cur.id); if (!d) return;
+    const ord = pagesOf(d).map(p => p.u);
+    fn(ord); d.pageOrder = ord; delete d.id;
+    await Store.poser(cur.id, d); await afficherPages();
+  }
+  const bougerPage = (i, k) => ordre(o => { const j = i + k; if (j < 0 || j >= o.length) return; [o[i], o[j]] = [o[j], o[i]]; });
+  const retirerPage = i => ordre(o => { if (o.length > 1) o.splice(i, 1); });
+  async function ajouterPages(canvases) {
+    if (!cur || !cur.id) { toast("Attends la fin de la lecture du BL."); return; }
+    const st = $("ver-status");
+    const lues = [];
+    for (const [i, c] of canvases.entries()) {
+      setStatus(st, "", `Lecture de la page ajoutée${canvases.length > 1 ? ` ${i + 1}/${canvases.length}` : ""}…`, true);
+      lues.push(await lirePage(c.canvas, c.texte, pc => setStatus(st, "", `Lecture de la page ajoutée : ${pc} %`, true)));
+    }
+    await enregistrerVerif();
+    const d = Store.get(cur.id); delete d.id;
+    const ord = pagesOf(d).map(p => p.u), envois = [];
+    for (const p of lues) { const r = await rangerPage(cur.id, p.canvas, d, ord.length + 1); ord.push(r.u); envois.push(r.envoi); }
+    d.pageOrder = ord;
+    d.texteBL = [d.texteBL || "", ...lues.map(p => p.texte)].join("\n").slice(0, 8000);
+    // Complète ce qui manque avec la lecture de toutes les pages (articles des pages suivantes compris)
+    const tout = lireBL(d.texteBL, "");
+    for (const k of ["client", "numeroBL", "dateBL", "adresse", "codeClient", "totalTTC"]) if (!d[k] && tout[k]) d[k] = tout[k];
+    if (tout.articles && tout.articles.split("\n").length > String(d.articles || "").split("\n").filter(Boolean).length) d.articles = tout.articles;
+    await Store.poser(cur.id, d);
+    for (const e of envois) await Store.envoyerFichier(e);
+    remplirVerif(d);
+    await afficherPages();
+    setStatus(st, "ok", `${lues.length > 1 ? lues.length + " pages ajoutées" : "Page ajoutée"}. Le BL a maintenant ${ord.length} pages.`);
+  }
+  $("page-photo").onchange = async e => {
+    const f = e.target.files && e.target.files[0]; e.target.value = ""; if (!f) return;
+    const u = URL.createObjectURL(f);
+    try { const img = await loadImage(u); await ajouterPages([{ canvas: canvasFrom(img, 2400), texte: "" }]); }
+    catch (err) { console.error(err); toast("Impossible d'ouvrir cette photo."); } finally { URL.revokeObjectURL(u); }
+  };
+  $("page-file").onchange = async e => {
+    const files = Array.from(e.target.files || []); e.target.value = ""; if (!files.length) return;
+    const cs = [];
+    try {
+      for (const f of files) {
+        if (/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name)) (await pagesDuPdf(f)).forEach(p => cs.push(p));
+        else { const u = URL.createObjectURL(f); const img = await loadImage(u); URL.revokeObjectURL(u); cs.push({ canvas: canvasFrom(img, 2400), texte: "" }); }
+      }
+      await ajouterPages(cs);
+    } catch (err) { console.error(err); toast("Impossible de lire ce fichier."); }
+  };
+
   // ---------- vérifier ----------
   let cur = null;   // { id }
-  function remplirVerif(d, imgSrc, garderChamps) {
+  function remplirVerif(d, garderChamps) {
     const set = (id, v) => { if (!garderChamps || !$(id).value) $(id).value = v || ""; };
     set("f-code", d.codeClient); set("f-ttc", d.totalTTC);
     set("f-client", d.client); set("f-num", d.numeroBL); set("f-date", d.dateBL); set("f-adresse", d.adresse); set("f-articles", d.articles); set("f-notes", d.notes);
     $("ver-texte").textContent = d.texteBL || ""; $("ver-texte-box").hidden = !d.texteBL;
-    if (imgSrc) { $("ver-scan").src = imgSrc; $("ver-scan").hidden = false; }
     $("ver-del").hidden = !cur || !cur.id; $("ver-del-box").hidden = true;
   }
   async function ouvrirVerif(id) {
     const d = Store.get(id); if (!d) return;
     cur = { id };
     setStatus($("ver-status"), "", "");
-    $("ver-scan").hidden = true;
+    $("ver-pages").replaceChildren();
     remplirVerif(d);
     go("verifier");
-    const sb = await scanBlob(d);
-    if (sb) { $("ver-scan").src = blobUrl(sb.key, sb.blob); $("ver-scan").hidden = false; }
-    else if (d.scanId) setStatus($("ver-status"), "", "Le scan arrivera sur ce téléphone à la prochaine synchro avec du réseau. Tu peux quand même faire signer.");
+    if (await afficherPages()) setStatus($("ver-status"), "", "Une partie du scan arrivera sur ce téléphone à la prochaine synchro avec du réseau. Tu peux quand même faire signer.");
   }
   function champs() {
     return { client: $("f-client").value.trim(), numeroBL: $("f-num").value.trim(), dateBL: $("f-date").value.trim(),
@@ -394,7 +501,7 @@
     try { const img = await loadImage(u); const c = canvasFrom(img, maxSide); return { data: c.toDataURL("image/jpeg", 0.85), w: c.width, h: c.height }; }
     catch (_) { return null; } finally { URL.revokeObjectURL(u); }
   }
-  async function construirePdf(d, sigBlob, scan) {
+  async function construirePdf(d, sigBlob, scans) {
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({ unit: "mm", format: "a4" });
     const W = 210, M = 18, CW = W - 2 * M; let y = M;
@@ -428,12 +535,28 @@
     if (d.signataire) { doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(...fg); doc.text(pdfText("Nom indiqué : " + d.signataire), M, y); y += 6; }
     doc.setFontSize(8); doc.setTextColor(...grey);
     doc.splitTextToSize(pdfText("Horodatage : " + d.signeLe + (d.fuseau ? " (" + d.fuseau + ")" : "") + (d.horsLigne ? " - signé sans réseau" : "") + " - Réf. " + d.id), CW).forEach(l => { ensure(4); doc.text(l, M, y); y += 4; });
-    const ph = await imgData(scan, 1800);
-    if (ph) {
+    // Toutes les pages du BL, une par page ; la signature est reprise sous la dernière.
+    const liste = (scans || []).filter(Boolean);
+    for (const [i, blob] of liste.entries()) {
+      const ph = await imgData(blob, 1800); if (!ph) continue;
+      const derniere = i === liste.length - 1;
       doc.addPage(); y = M;
-      doc.setFont("helvetica", "bold"); doc.setFontSize(9); doc.setTextColor(...grey); doc.text("BON DE LIVRAISON REMIS AU CLIENT", M, y); y += 5;
-      let w = CW, h = w * ph.h / ph.w; const maxH = 297 - M - y; if (h > maxH) { h = maxH; w = h * ph.w / ph.h; }
+      doc.setFont("helvetica", "bold"); doc.setFontSize(9); doc.setTextColor(...grey);
+      doc.text(`BON DE LIVRAISON REMIS AU CLIENT${liste.length > 1 ? ` - PAGE ${i + 1}/${liste.length}` : ""}`, M, y); y += 5;
+      const bande = derniere && sig ? 42 : 0;
+      let w = CW, h = w * ph.h / ph.w; const maxH = 297 - M - y - bande; if (h > maxH) { h = maxH; w = h * ph.w / ph.h; }
       doc.addImage(ph.data, "JPEG", M + (CW - w) / 2, y, w, h);
+      if (bande) {
+        let yb = y + h + 4;
+        doc.setDrawColor(...ink); doc.setLineWidth(0.4); doc.roundedRect(M, yb, CW, bande - 6, 2, 2);
+        doc.setFont("helvetica", "bold"); doc.setFontSize(9); doc.setTextColor(...ink); doc.text("BON POUR RÉCEPTION", M + 4, yb + 6);
+        doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(...fg);
+        doc.text(pdfText("Signé le " + fmtDate(d.signeLe)), M + 4, yb + 12);
+        doc.text(pdfText(d.signataire ? "Par : " + d.signataire : "Nom non indiqué"), M + 4, yb + 17);
+        doc.setFontSize(7.5); doc.setTextColor(...grey); doc.text(pdfText("Réf. " + d.id), M + 4, yb + 23);
+        let sh = bande - 12, sw = sh * sig.w / sig.h; if (sw > 90) { sw = 90; sh = sw * sig.h / sig.w; }
+        doc.addImage(sig.data, "JPEG", W - M - 4 - sw, yb + 3, sw, sh);
+      }
     }
     const n = doc.getNumberOfPages();
     for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(...grey); doc.text("Signature BL - page " + i + "/" + n, W - M, 297 - 8, { align: "right" }); }
@@ -448,8 +571,7 @@
     if (d.pdfKey) { const b = await Store.getBlob(d.pdfKey); if (b) return b; }
     const sig = d.sigKey ? await Store.getBlob(d.sigKey) : null;
     if (!sig) return null;
-    const sb = await scanBlob(d);
-    return construirePdf(d, sig, sb && sb.blob);
+    return construirePdf(d, sig, (await scanBlobs(d)).map(x => x.blob));
   }
 
   // ---------- valider la signature ----------
@@ -466,8 +588,7 @@
         appareil: navigator.userAgent.slice(0, 160) });
       const sig = await signatureBlob();
       d.sigKey = "sig-" + id; await Store.putBlob(d.sigKey, sig);
-      const sb = await scanBlob(d);
-      const pdf = await construirePdf(Object.assign({ id }, d), sig, sb && sb.blob);
+      const pdf = await construirePdf(Object.assign({ id }, d), sig, (await scanBlobs(d)).map(x => x.blob));
       d.pdfKey = "pdf-" + id; await Store.putBlob(d.pdfKey, pdf);
       await Store.poser(id, d);
       const mois = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
@@ -515,7 +636,8 @@
       for (const d of rows) {
         const b = el("button", { class: "item", type: "button" });
         const ph = el("div", { class: "thumb-ph" }); b.append(ph); vignette(d, ph);
-        b.append(el("div", {}, [el("div", { class: "t", text: d.client || "Client à compléter" }), el("div", { class: "s", text: [d.numeroBL, d.dateBL, d.adresse].filter(Boolean).join(" · ") })]));
+        const np = pagesOf(d).length;
+        b.append(el("div", {}, [el("div", { class: "t", text: d.client || "Client à compléter" }), el("div", { class: "s", text: [d.numeroBL, d.dateBL, np > 1 ? np + " pages" : "", d.adresse].filter(Boolean).join(" · ") })]));
         b.append(el("span", { class: "chip todo", text: "Signer" }));
         b.onclick = () => ouvrirVerif(d.id);
         list.append(b);
@@ -554,8 +676,9 @@
     if (d.articles) { const ul = el("ul", { class: "articles" }); d.articles.split("\n").filter(Boolean).forEach(l => ul.append(el("li", { text: l }))); wrap.append(el("div", { class: "field" }, [el("span", { class: "label", text: "Articles" }), ul])); }
     const sig = d.sigKey ? await Store.getBlob(d.sigKey) : null;
     if (sig) wrap.append(el("div", { class: "field" }, [el("span", { class: "label", text: "Signature" }), el("div", { class: "sig-box" }, [el("img", { src: blobUrl(d.sigKey, sig), alt: "Signature du client" })])]));
-    const sb = await scanBlob(d);
-    if (sb) wrap.append(el("div", { class: "field" }, [el("span", { class: "label", text: "BL remis" }), el("img", { class: "photo-preview", src: blobUrl(sb.key, sb.blob), alt: "Scan du bon de livraison" })]));
+    const sbs = await scanBlobs(d);
+    if (sbs.length) wrap.append(el("div", { class: "field" }, [el("span", { class: "label", text: sbs.length > 1 ? `BL remis (${sbs.length} pages)` : "BL remis" }),
+      ...sbs.map((sb, i) => el("img", { class: "photo-preview", src: blobUrl(sb.key, sb.blob), alt: `Page ${i + 1} du bon de livraison` }))]));
     wrap.append(el("div", { class: "stamp", text: "Horodatage : " + d.signeLe + (d.fuseau ? " (" + d.fuseau + ")" : "") + (d.horsLigne ? " · signé sans réseau" : "") + " · Réf. " + d.id }));
     box.append(wrap);
     const https = u => /^https:\/\//.test(u || "") ? u : "";

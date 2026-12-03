@@ -1,6 +1,6 @@
 // Garde l'appli dans l'appareil pour l'ouvrir sans connexion (lecture des BL comprise).
 // Les échanges avec la feuille Google ne passent pas par ce cache.
-const CACHE = "signature-bl-v1";
+const CACHE = "signature-bl-v2";
 const FILES = ["./", "index.html", "app.js", "sync.js", "config.js", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png",
   "jspdf.umd.min.js", "pdf.min.js", "pdf.worker.min.js",
   "ocr/tesseract.min.js", "ocr/worker.min.js", "ocr/tesseract-core-lstm.wasm.js", "ocr/tesseract-core-simd-lstm.wasm.js", "ocr/fra.traineddata.gz"];

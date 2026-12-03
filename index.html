@@ -157,6 +157,13 @@ a { color: var(--ink); }
 .confirm-box { border: 1px solid var(--danger); background: var(--danger-soft); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); background: var(--fg); color: var(--bg); padding: 12px 18px; border-radius: 12px; font-weight: 600; z-index: 20; max-width: calc(100% - 32px); }
 @media (max-width: 480px) { .brand span { display: none; } }
+.pages { display: flex; flex-direction: column; gap: 12px; }
+.page { display: flex; flex-direction: column; gap: 6px; }
+.page-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.page-bar .label { margin-right: auto; }
+.pages-head { display: flex; justify-content: space-between; align-items: baseline; }
+.btn.mini { min-height: 40px; padding: 6px 12px; font-size: 0.9rem; }
+.page-vide { border: 1px dashed var(--line); border-radius: 10px; padding: 28px 12px; text-align: center; color: var(--muted); }
 .view { display: flex; flex-direction: column; gap: 16px; }
 .sample-tag { font-size: 0.72rem; font-weight: 600; padding: 3px 8px; border-radius: 6px; background: var(--ink-soft); color: var(--ink); align-self: flex-start; }
 
@@ -199,7 +206,7 @@ a { color: var(--ink); }
       <p class="lede">Choisis les scans de tes BL (PDF ou photos). L'app lit le client, le n° de BL et la date, puis les range dans « À signer » sur tous tes appareils.</p>
     </div>
     <div class="panel">
-      <label class="check"><input id="un-par-page" type="checkbox" checked><span>Dans un PDF de plusieurs pages, <b>chaque page est un BL différent</b>. Décoche si tes BL font plusieurs pages.</span></label>
+      <label class="check"><input id="regrouper" type="checkbox" checked><span><b>Regrouper les pages d'un même bon</b> (même n° de livraison, ou « Page N° 2 »). Tu peux mettre plusieurs bons dans un seul PDF, et des bons de plusieurs pages.</span></label>
       <label class="btn primary big" for="import-input">Choisir les scans</label>
       <input id="import-input" type="file" accept="application/pdf,image/*" multiple hidden>
       <div id="import-status" class="status" hidden></div>
@@ -214,7 +221,14 @@ a { color: var(--ink); }
       <h1 id="ver-title">Vérifier le BL</h1>
       <p class="lede">Corrige si besoin avant de faire signer.</p>
     </div>
-    <img id="ver-scan" class="photo-preview" alt="Scan du bon de livraison" hidden>
+    <div class="pages-head"><span class="label">Pages du bon</span><span id="ver-nbpages" class="label"></span></div>
+    <div id="ver-pages" class="pages"></div>
+    <div class="row">
+      <label class="btn" for="page-photo">+ Ajouter une page (photo)</label>
+      <label class="btn" for="page-file">+ Ajouter depuis un fichier</label>
+    </div>
+    <input id="page-photo" type="file" accept="image/*" capture="environment" hidden>
+    <input id="page-file" type="file" accept="application/pdf,image/*" multiple hidden>
     <div id="ver-status" class="status" hidden></div>
     <div class="panel">
       <div class="field"><label for="f-client">Client</label><input id="f-client" type="text" autocomplete="off" placeholder="Nom du client ou de la société"></div>

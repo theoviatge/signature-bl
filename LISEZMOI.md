@@ -4,8 +4,8 @@ Faire signer les bons de livraison sur le téléphone, même sans réseau, et ga
 
 Adresse de l'appli : https://theoviatge.github.io/signature-bl/
 
-- **Au bureau (ordinateur)** : onglet **Importer**, choisir les scans des BL (PDF ou photos). L'appli lit le client, l'adresse, le n° de livraison, la date, le code client, le total TTC et les articles avec leurs n° de lot (réglé sur les BL de la SCEA du Lacas). Un PDF de plusieurs pages = un BL par page (case à décocher si un BL fait plusieurs pages).
-- **En tournée (téléphone)** : onglet **À signer**, toucher le BL, vérifier, **Faire signer**. Le nom du signataire est facultatif. On peut aussi **photographier un BL sur place**.
+- **Au bureau (ordinateur)** : onglet **Importer**, choisir les scans des BL (PDF ou photos). L'appli lit le client, l'adresse, le n° de livraison, la date, le code client, le total TTC et les articles avec leurs n° de lot (réglé sur les BL de la SCEA du Lacas). Un PDF peut contenir plusieurs bons, et un bon peut faire plusieurs pages : les pages qui ont le même n° de livraison (ou « Page N° 2 ») sont regroupées en un seul BL.
+- **En tournée (téléphone)** : onglet **À signer**, toucher le BL, vérifier, **Faire signer**. Le nom du signataire est facultatif. On peut aussi **photographier un BL sur place** ; pour un bon de plusieurs pages, **+ Ajouter une page** (photo ou fichier), puis ↑ ↓ pour l'ordre et **Retirer** pour enlever une page. Le PDF de preuve contient toutes les pages, avec la signature sous la dernière.
 - **Sans réseau** : tout est gardé dans le téléphone (la lecture des BL marche aussi), et part tout seul au retour du réseau.
 - **Dans le Drive**, dossier **Signatures BL** (à côté de la feuille) :
   - `Preuves AAAA-MM` : un PDF par livraison signée (infos, signature, horodatage, BL remis),

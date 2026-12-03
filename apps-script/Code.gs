@@ -175,7 +175,7 @@ function lisible_(rows) {
     l.signeLe ? Utilities.formatDate(new Date(l.signeLe), FUSEAU, "dd/MM/yyyy HH:mm") : "",
     l.client || "", l.codeClient || "", l.numeroBL || "", l.dateBL || "", l.totalTTC || "", l.signataire || "", l.adresse || "",
     String(l.articles || "").replace(/\n/g, " · "), l.notes || "",
-    lien_(l.pdfUrl, "Ouvrir le PDF"), lien_(l.scanUrl, "Voir le scan")
+    lien_(l.pdfUrl, "Ouvrir le PDF"), lien_(l.scanUrl || (l.pageOrder && l.pageOrder.length ? l["p_" + l.pageOrder[0] + "Url"] : ""), (l.pageOrder && l.pageOrder.length > 1) ? "Voir le scan (" + l.pageOrder.length + " p.)" : "Voir le scan")
   ]);
   if (lignes.length) sh.getRange(2, 1, lignes.length, entete.length).setValues(lignes);
 }

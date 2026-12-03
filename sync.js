@@ -95,18 +95,26 @@
   }
   // Scans des BL importés sur un autre appareil : on les garde ici pour pouvoir faire signer sans réseau.
   async function rapatrierScans() {
-    const manquants = Object.entries(docs).filter(([, d]) => d.statut !== "signe" && d.scanId);
+    const ids = [];
+    for (const d of Object.values(docs)) {
+      if (d.statut === "signe") continue;
+      const ord = Array.isArray(d.pageOrder) && d.pageOrder.length ? d.pageOrder : ["0"];
+      for (const u of ord) {
+        const id = u === "0" ? d.scanId : d["p_" + u + "Id"], key = u === "0" ? d.scanKey : "scan-" + u;
+        if (id) ids.push({ id, key });
+      }
+    }
     let n = 0;
-    for (const [, d] of manquants) {
-      if (n >= 15) break;
-      if ((d.scanKey && await hasBlob(d.scanKey)) || await hasBlob("drive-" + d.scanId)) continue;
+    for (const x of ids) {
+      if (n >= 30) break;
+      if ((x.key && await hasBlob(x.key)) || await hasBlob("drive-" + x.id)) continue;
       n++;
-      const r = await fetch(url() + (url().includes("?") ? "&" : "?") + "cle=" + encodeURIComponent(cle()) + "&fichier=" + encodeURIComponent(d.scanId));
+      const r = await fetch(url() + (url().includes("?") ? "&" : "?") + "cle=" + encodeURIComponent(cle()) + "&fichier=" + encodeURIComponent(x.id));
       const j = await r.json();
       if (!j.ok) continue;
-      const bin = atob(j.base64), u = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
-      await putBlob("drive-" + d.scanId, new Blob([u], { type: j.type || "image/jpeg" }));
+      const bin = atob(j.base64), u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      await putBlob("drive-" + x.id, new Blob([u8], { type: j.type || "image/jpeg" }));
       emit();
     }
   }
